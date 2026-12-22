@@ -57,7 +57,19 @@ _EGRESS_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{20,}\b"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
-    re.compile(r"(?im)\b(token|password|passwd|api[_-]?key|secret|credential|signature)s?\b\s*[:=]\s*[\"']?([^\"'\s#]+)"),
+)
+# A credential assignment (``token=...``, ``"api_key": "..."``). The key may
+# be quoted, so JSON reads the same as YAML, and a separator may introduce the
+# credential word (``access_token``, ``client_secret``, ``MY_API_KEY``) --
+# the same shape the skillscan text rule documents. A credential word buried
+# in a longer run of letters (``tokenizer``, ``secretive``, ``mytoken``)
+# still stays quiet: the lookbehind rejects a letter or digit directly
+# before it, and the separator must follow it (after an optional plural and
+# closing key quote). A quoted value keeps its quote pair around the
+# replacement instead of leaving the closing quote behind.
+_EGRESS_CREDENTIAL_ASSIGNMENT_RE = re.compile(
+    r"(?im)(?<![A-Za-z0-9])((?:token|password|passwd|api[_-]?key|secret|credential|signature)s?[\"']?\s*[:=]\s*)"
+    r"(?:([\"'])([^\"'\n]+?)\2|([^\s\"'#]+))"
 )
 # The patterns above only reach a value that follows a secret-like key. Two
 # credential carriers have no such key: a URL's user info
@@ -98,6 +110,11 @@ def _redact_cookie_header(match: re.Match[str]) -> str:
     return f"{match.group(1)}{_EGRESS_REDACTION}"
 
 
+def _redact_credential_assignment(match: re.Match[str]) -> str:
+    quote = match.group(2) or ""
+    return f"{match.group(1)}{quote}{_EGRESS_REDACTION}{quote}"
+
+
 def redact_egress_text(text: str) -> str:
     """Scrub likely secrets from text before it is pushed to external IM."""
     if not text:
@@ -109,11 +126,9 @@ def redact_egress_text(text: str) -> str:
     redacted = _DIGEST_HEADER_RE.sub(_redact_digest_header, redacted)
     redacted = _AUTH_HEADER_RE.sub(_redact_auth_header, redacted)
     redacted = _COOKIE_HEADER_RE.sub(_redact_cookie_header, redacted)
+    redacted = _EGRESS_CREDENTIAL_ASSIGNMENT_RE.sub(_redact_credential_assignment, redacted)
     for pattern in _EGRESS_SECRET_PATTERNS:
-        if pattern.groups:
-            redacted = pattern.sub(lambda match: f"{match.group(1)}={_EGRESS_REDACTION}", redacted)
-        else:
-            redacted = pattern.sub(_EGRESS_REDACTION, redacted)
+        redacted = pattern.sub(_EGRESS_REDACTION, redacted)
     return redacted
 
 
