@@ -298,6 +298,39 @@ def test_redact_egress_text_scrubs_header_credentials(header: str, secret: str):
     assert "[redacted]" in redacted
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A separator introduces the credential word (env-style names).
+        ("ACCESS_TOKEN=abc123", "ACCESS_TOKEN=[redacted]"),
+        ("GITHUB_TOKEN=abc123", "GITHUB_TOKEN=[redacted]"),
+        ("MY_API_KEY=abc123", "MY_API_KEY=[redacted]"),
+        ("client_secret: hunter2", "client_secret: [redacted]"),
+        # Quoted JSON keys read the same as YAML, quotes stay balanced.
+        ('{"api_key": "api-secret", "next": 1}', '{"api_key": "[redacted]", "next": 1}'),
+        ('{"client_secret": "client-secret"}', '{"client_secret": "[redacted]"}'),
+        # A quoted value keeps both quotes around the replacement.
+        ('token="abc123"', 'token="[redacted]"'),
+        ("password='hunter2'", "password='[redacted]'"),
+    ],
+)
+def test_redact_egress_text_scrubs_separator_prefixed_and_quoted_credentials(text: str, expected: str):
+    assert redact_egress_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A credential word inside a longer run of letters is not a key.
+        "tokenizer=bert-base",
+        "secretive: yes",
+        "mytoken=abc123",
+    ],
+)
+def test_redact_egress_text_leaves_credential_like_words_alone(text: str):
+    assert redact_egress_text(text) == text
+
+
 def test_redact_egress_text_scrubs_the_aws_signature_field():
     # SigV4 keeps the signature as a `name=value` field after the scheme, so the
     # header rule alone only redacts the scheme token.
