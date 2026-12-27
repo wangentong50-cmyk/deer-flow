@@ -142,9 +142,17 @@ async def subagent_checkpoint_runtime(config: AppConfig, parent_saver: BaseCheck
             if runtime.loop is not None and not runtime.closed:
                 await await_drained(_on_isolated_loop(runtime.stop, loop=runtime.loop))
         finally:
-            if registered and runtime.closed:
+            if registered:
+                # Teardown can fail before stop() marks the runtime closed
+                # (e.g. the owner loop already stopped). The registry entry
+                # must not outlive this context: a stale entry leaks
+                # permanently and can alias a future parent saver that
+                # reuses this id(). Fence captured leases via closing, but
+                # leave closed untouched so it still means "drained".
+                runtime.closing = True
                 with _registry_lock:
-                    _runtimes.pop(id(parent_saver), None)
+                    if _runtimes.get(id(parent_saver)) is runtime:
+                        _runtimes.pop(id(parent_saver), None)
 
 
 def has_checkpoint_runtimes(loop: asyncio.AbstractEventLoop) -> bool:

@@ -637,6 +637,36 @@ async def test_partial_host_startup_closes_peer_before_parent(native_executor, t
 
 
 @pytest.mark.asyncio
+async def test_failed_teardown_still_unregisters_runtime(native_executor, tmp_path, monkeypatch):
+    import deerflow.subagents.checkpoints as checkpoints
+    from deerflow.subagents.checkpoints import _runtimes, subagent_checkpoint_runtime
+
+    config = _config(tmp_path)
+    original_on_isolated_loop = checkpoints._on_isolated_loop
+
+    async def failing_teardown(factory, *, loop=None):
+        if loop is not None:
+            raise RuntimeError("Subagent checkpoint owner loop stopped before its resources were drained")
+        return await original_on_isolated_loop(factory, loop=loop)
+
+    monkeypatch.setattr(checkpoints, "_on_isolated_loop", failing_teardown)
+    async with make_checkpointer(config) as saver:
+        with pytest.raises(RuntimeError, match="owner loop stopped"):
+            async with subagent_checkpoint_runtime(config, saver) as runtime:
+                assert _runtimes[id(saver)] is runtime
+        # The failed stop must not leak the registry entry or leave the
+        # runtime admissible for captured leases.
+        assert id(saver) not in _runtimes
+        assert runtime.closing
+        assert not runtime.closed
+        # Drain for real so the peer connection does not leak from the test.
+        monkeypatch.setattr(checkpoints, "_on_isolated_loop", original_on_isolated_loop)
+        await checkpoints._on_isolated_loop(runtime.stop, loop=runtime.loop)
+        assert runtime.closed
+        await saver.setup()
+
+
+@pytest.mark.asyncio
 async def test_gateway_runtime_installs_and_closes_peer(native_executor, tmp_path):
     from fastapi import FastAPI
 
